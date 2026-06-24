@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Penalty Kicker - ดาวยิงทะลวงตาข่าย</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Pose -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@400;600;800&display=swap');
+        body { font-family: 'Kanit', sans-serif; overflow: hidden; background-color: #1a202c; }
+        /* สลับซ้ายขวาให้เหมือนกระจกเงา (ทั้ง Canvas จะถูกกลับด้าน) */
+        canvas { transform: scaleX(-1); }
+        .no-mirror { transform: scaleX(1); }
+        
+        .glow-text { text-shadow: 0 0 10px rgba(255,255,255,0.8); }
+    </style>
+</head>
+<body class="flex items-center justify-center h-screen relative bg-green-900">
+
+    <video id="webcam" class="hidden" autoplay playsinline></video>
+    <canvas id="gameCanvas" class="absolute top-0 left-0 w-full h-full object-cover z-0"></canvas>
+
+    <!-- UI Layer -->
+    <div id="ui-layer" class="absolute top-0 left-0 w-full h-full z-10 pointer-events-none flex flex-col justify-between p-6">
+        
+        <!-- แถบด้านบน -->
+        <div class="flex justify-between items-start">
+            <div class="bg-white/90 backdrop-blur px-6 py-2 rounded-2xl shadow-lg border-4 border-blue-500 pointer-events-auto">
+                <h1 class="text-2xl font-bold text-blue-800">ยิงเข้า: <span id="scoreDisplay" class="text-4xl text-blue-600">0</span></h1>
+                <p id="streakDisplay" class="text-orange-500 font-bold hidden">🔥 คอมโบ x<span id="streakCount">0</span></p>
+            </div>
+            
+            <!-- ตัวแสดงทิศทางลม -->
+            <div id="windIndicator" class="bg-blue-200/80 backdrop-blur px-6 py-2 rounded-2xl shadow-lg border-2 border-blue-400 flex items-center gap-2 transition-all">
+                <span class="text-xl font-bold text-blue-800">กระแสลม:</span>
+                <span id="windDir" class="text-3xl">➡️</span>
+            </div>
+
+            <div class="bg-red-600/90 backdrop-blur px-6 py-2 rounded-2xl shadow-lg border-4 border-red-800 pointer-events-auto flex items-center gap-2">
+                <h1 class="text-2xl font-bold text-white">โอกาส:</h1>
+                <div id="livesDisplay" class="text-3xl text-white flex gap-1">⚽ ⚽ ⚽ ⚽ ⚽</div>
+            </div>
+        </div>
+
+        <!-- ข้อความแจ้งเตือนกลางจอ -->
+        <div id="actionText" class="absolute top-1/3 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-7xl font-extrabold text-white drop-shadow-[0_5px_5px_rgba(0,0,0,0.8)] opacity-0 transition-opacity duration-200 text-center w-full z-20">
+            เตะเลย!
+        </div>
+
+        <!-- คำแนะนำลอยตัวตรงกลางจอ (ให้ถอยหลัง) -->
+        <div id="standBackHint" class="absolute bottom-1/4 left-1/2 transform -translate-x-1/2 text-center bg-black/60 px-6 py-3 rounded-full text-white font-bold text-xl animate-pulse z-20 hidden">
+            🚶‍♂️ กรุณาถอยหลังให้กล้องมองเห็น "เท้า" ของคุณ
+        </div>
+
+        <!-- หน้าจอ Loading -->
+        <div id="loadingScreen" class="absolute inset-0 bg-gray-900 flex flex-col items-center justify-center pointer-events-auto z-50">
+            <div class="animate-bounce text-7xl mb-4">👟</div>
+            <h2 class="text-3xl font-bold text-white mb-2">กำลังโหลด AI จับการเคลื่อนไหว...</h2>
+            <p class="text-gray-400 mb-4">กรุณาอนุญาตให้ใช้งานกล้องเว็บแคม</p>
+            <div id="cameraError" class="hidden bg-red-900/50 border border-red-500 p-4 rounded-xl text-center max-w-lg mt-4">
+                <p class="text-red-400 font-bold text-xl mb-2">🚫 ไม่สามารถเข้าถึงกล้องได้</p>
+                <p class="text-white text-sm">หากคุณเล่นผ่านระบบ Preview กรุณาคัดลอกโค้ดไปเซฟเป็นไฟล์ <span class="text-yellow-300">index.html</span> แล้วเปิดด้วย Google Chrome บนเครื่องของคุณ</p>
+            </div>
+        </div>
+
+        <!-- หน้าจอ Start -->
+        <div id="startScreen" class="absolute inset-0 bg-black/70 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-auto z-40 hidden">
+            <h1 class="text-7xl font-extrabold text-white mb-2 drop-shadow-lg text-center text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 to-orange-500">
+                AR Penalty Kicker
+            </h1>
+            <p class="text-2xl text-green-400 mb-8 font-semibold">ศูนย์หน้าดาวยิง ทะลวงตาข่าย!</p>
+            <div class="bg-white p-6 rounded-2xl max-w-xl text-center mb-8 shadow-2xl">
+                <h3 class="text-2xl font-bold mb-4 text-gray-800">วิธีเล่น</h3>
+                <p class="text-lg mb-2">1. <b>ถอยหลัง</b> ห่างจากกล้องประมาณ 1.5 - 2 เมตร ให้เห็นเท้า</p>
+                <p class="text-lg mb-2">2. ลูกบอลจะวางอยู่ด้านล่างของหน้าจอ</p>
+                <p class="text-lg mb-2">3. <b>ง้างเท้าแล้วเตะลม!</b> ไปที่ลูกบอลเพื่อทำประตู</p>
+                <p class="text-lg text-orange-600 font-bold mt-4">ทิศทางและความแรงที่คุณตวัดเท้า จะส่งผลต่อวิถีบอล!</p>
+            </div>
+            <button id="startBtn" class="bg-gradient-to-r from-blue-500 to-blue-700 hover:from-blue-600 hover:to-blue-800 text-white font-bold py-4 px-16 rounded-full text-3xl transition transform hover:scale-110 shadow-[0_0_30px_rgba(59,130,246,0.6)] border-4 border-white">
+                เขี่ยบอลเริ่มเกม!
+            </button>
+        </div>
+
+        <!-- หน้าจอ Game Over -->
+        <div id="gameOverScreen" class="absolute inset-0 bg-blue-900/90 backdrop-blur-md flex flex-col items-center justify-center pointer-events-auto z-40 hidden">
+            <h1 class="text-8xl font-extrabold text-white mb-4 drop-shadow-lg">หมดเวลา!</h1>
+            <p class="text-4xl text-white mb-8">คุณทำประตูไปได้: <span id="finalScore" class="text-yellow-400 font-bold text-6xl">0</span> ลูก</p>
+            <button id="restartBtn" class="bg-white text-blue-800 hover:bg-gray-200 font-bold py-4 px-12 rounded-full text-3xl transition transform hover:scale-110 shadow-lg border-4 border-blue-500">
+                เล่นอีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- ระบบเสียงอย่างง่าย (Web Audio API) ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            if (type === 'kick') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(1, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'goal') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(440, audioCtx.currentTime); // A4
+                osc.frequency.setValueAtTime(554, audioCtx.currentTime + 0.1); // C#5
+                osc.frequency.setValueAtTime(659, audioCtx.currentTime + 0.2); // E5
+                gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.5);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.5);
+            } else if (type === 'save') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(50, audioCtx.currentTime + 0.3);
+                gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            }
+        }
+
+        // --- ตัวแปรเกม ---
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('gameCanvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        
+        // UI Elements
+        const ui = {
+            loading: document.getElementById('loadingScreen'),
+            start: document.getElementById('startScreen'),
+            gameOver: document.getElementById('gameOverScreen'),
+            score: document.getElementById('scoreDisplay'),
+            lives: document.getElementById('livesDisplay'),
+            finalScore: document.getElementById('finalScore'),
+            actionText: document.getElementById('actionText'),
+            standBack: document.getElementById('standBackHint'),
+            windDir: document.getElementById('windDir')
+        };
+
+        let gameState = 'loading'; // loading, start, playing, gameover
+        let score = 0;
+        let lives = 5;
+        let streak = 0;
+        let lastTime = 0;
+        
+        // ข้อมูลพิกัดเท้า (ย้อนหลัง 3 เฟรม เพื่อหาความเร็วการเตะ)
+        let footHistoryLeft = [];
+        let footHistoryRight = [];
+        let isFeetVisible = false;
+
+        // ขนาดรัศมี Hitbox ของเท้า
+        const FOOT_HITBOX_RADIUS = 50;
+
+        // ข้อมูลสนามและออบเจ็กต์
+        let goalRect = { x: 0, y: 0, w: 0, h: 0 };
+        let goalie = { x: 0, width: 100, speed: 3, direction: 1 };
+        let targets = [];
+        let windForce = 0; // ลบ = ซ้าย, บวก = ขวา
+        
+        // ข้อมูลลูกบอล
+        let ball = {
+            state: 'idle', // idle, flying, result
+            x: 0, y: 0,
+            startX: 0, startY: 0,
+            targetX: 0, targetY: 0,
+            progress: 0,
+            radius: 70, // ปรับให้ใหญ่ขึ้นจากเดิม 50
+            baseRadius: 70, // ปรับให้ใหญ่ขึ้นจากเดิม 50
+            rotation: 0
+        };
+
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+            
+            // อัปเดตขนาดประตู
+            const w = canvasElement.width;
+            const h = canvasElement.height;
+            goalRect = {
+                x: w * 0.15,
+                y: h * 0.1,
+                w: w * 0.7,
+                h: h * 0.5
+            };
+            
+            // ตำแหน่งวางบอลเริ่มต้น (ตรงกลางล่าง)
+            ball.startX = w / 2;
+            ball.startY = h * 0.85;
+            if(ball.state === 'idle') {
+                ball.x = ball.startX;
+                ball.y = ball.startY;
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // โหลด MediaPipe Pose
+        const pose = new Pose({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
+        }});
+        
+        pose.setOptions({
+            modelComplexity: 1, // 0 เบา, 1 แม่นยำปานกลาง, 2 แม่นยำสุด (แต่ช้า)
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        pose.onResults((results) => {
+            if (gameState === 'loading') {
+                gameState = 'start';
+                ui.loading.classList.add('hidden');
+                ui.start.classList.remove('hidden');
+            }
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // วาดวิดีโอเป็นพื้นหลัง
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.fillStyle = 'rgba(20, 50, 20, 0.4)'; // พื้นหญ้าเข้ม
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+
+            drawGoalAndEnvironment();
+
+            // อัปเดตและเช็คเท้า
+            processPose(results.poseLandmarks);
+
+            // อัปเดตเกมเพลย์
+            if (gameState === 'playing') {
+                updateGame();
+            }
+
+            canvasCtx.restore();
+        });
+
+        // ระบบเปิดกล้องและจัดการ Error
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            navigator.mediaDevices.getUserMedia({ video: true })
+                .then((stream) => {
+                    stream.getTracks().forEach(track => track.stop());
+                    const camera = new Camera(videoElement, {
+                        onFrame: async () => { await pose.send({image: videoElement}); },
+                        width: 1280, height: 720
+                    });
+                    camera.start();
+                })
+                .catch((err) => {
+                    document.getElementById('cameraError').classList.remove('hidden');
+                });
+        }
+
+        function drawGoalAndEnvironment() {
+            // เสาและคาน
+            canvasCtx.strokeStyle = '#ffffff';
+            canvasCtx.lineWidth = 15;
+            canvasCtx.lineJoin = 'round';
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(goalRect.x, canvasElement.height); // เสาซ้ายล่าง
+            canvasCtx.lineTo(goalRect.x, goalRect.y); // เสาซ้ายบน
+            canvasCtx.lineTo(goalRect.x + goalRect.w, goalRect.y); // คานขวา
+            canvasCtx.lineTo(goalRect.x + goalRect.w, canvasElement.height); // เสาขวาล่าง
+            canvasCtx.stroke();
+
+            // ตาข่าย
+            canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            canvasCtx.lineWidth = 2;
+            for(let i = 0.05; i < 1; i+=0.05) {
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(goalRect.x + (goalRect.w * i), goalRect.y);
+                canvasCtx.lineTo(goalRect.x + (goalRect.w * i), canvasElement.height);
+                canvasCtx.stroke();
+            }
+
+            // วาดเป้าหมาย (Targets)
+            if (gameState === 'playing' || ball.state === 'idle') {
+                targets.forEach(t => {
+                    if(!t.hit) {
+                        canvasCtx.beginPath();
+                        canvasCtx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+                        canvasCtx.fillStyle = t.type === 'gold' ? 'rgba(255, 215, 0, 0.8)' : 'rgba(255, 50, 50, 0.8)';
+                        canvasCtx.fill();
+                        canvasCtx.lineWidth = 4;
+                        canvasCtx.strokeStyle = '#fff';
+                        canvasCtx.stroke();
+                        
+                        // เลขคะแนน (พลิกกลับแกน X เพื่อไม่ให้กลับด้านเป็นกระจก)
+                        canvasCtx.save();
+                        canvasCtx.translate(t.x, t.y);
+                        canvasCtx.scale(-1, 1);
+                        canvasCtx.fillStyle = '#fff';
+                        canvasCtx.font = "24px Arial";
+                        canvasCtx.textAlign = "center";
+                        canvasCtx.textBaseline = "middle";
+                        canvasCtx.fillText(t.type === 'gold' ? "+3" : "+1", 0, 0);
+                        canvasCtx.restore();
+                    }
+                });
+            }
+
+            // วาดผู้รักษาประตู AI (พลิกกลับแกน X เพื่อความถูกต้อง)
+            if (gameState === 'playing') {
+                canvasCtx.save();
+                canvasCtx.translate(goalie.x, goalRect.y + 100);
+                canvasCtx.scale(-1, 1);
+                canvasCtx.font = "80px Arial";
+                canvasCtx.textAlign = "center";
+                canvasCtx.textBaseline = "middle";
+                canvasCtx.fillText("🧤", 0, 0);
+                canvasCtx.restore();
+            }
+        }
+
+        function processPose(landmarks) {
+            if (!landmarks) {
+                isFeetVisible = false;
+                if(gameState === 'playing') ui.standBack.classList.remove('hidden');
+                return;
+            }
+
+            // เช็คว่าเห็นเท้าไหม (ดัชนีที่ 31 เท้าซ้าย, 32 เท้าขวา)
+            const lFoot = landmarks[31];
+            const rFoot = landmarks[32];
+            
+            if (lFoot.visibility < 0.5 && rFoot.visibility < 0.5) {
+                isFeetVisible = false;
+                if(gameState === 'playing') ui.standBack.classList.remove('hidden');
+                return;
+            } else {
+                isFeetVisible = true;
+                ui.standBack.classList.add('hidden');
+            }
+
+            const w = canvasElement.width;
+            const h = canvasElement.height;
+
+            // วาดจุดที่เท้า เพื่อให้ผู้เล่นรู้ว่าระบบจับได้
+            [lFoot, rFoot].forEach(foot => {
+                if(foot.visibility > 0.5) {
+                    const fx = foot.x * w;
+                    const fy = foot.y * h;
+                    
+                    // วาดเส้นวงกลมสีเขียวครอบรอบรองเท้า (Hitbox)
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(fx, fy, FOOT_HITBOX_RADIUS, 0, 2*Math.PI);
+                    canvasCtx.lineWidth = 6;
+                    canvasCtx.strokeStyle = 'rgba(34, 197, 94, 0.8)'; // เส้นขอบสีเขียว
+                    canvasCtx.stroke();
+                    canvasCtx.fillStyle = 'rgba(34, 197, 94, 0.2)'; // พื้นที่สีเขียวโปร่งแสง
+                    canvasCtx.fill();
+
+                    // วาดรองเท้า (พลิกกลับแกน X)
+                    canvasCtx.save();
+                    canvasCtx.translate(fx, fy);
+                    canvasCtx.scale(-1, 1);
+                    canvasCtx.font = "40px Arial";
+                    canvasCtx.textAlign = "center";
+                    canvasCtx.textBaseline = "middle";
+                    canvasCtx.fillText("👟", 0, 0);
+                    canvasCtx.restore();
+                }
+            });
+
+            // ตรวจจับการเตะ (เฉพาะตอนที่บอลวางอยู่)
+            if (gameState === 'playing' && ball.state === 'idle') {
+                detectKick(lFoot, rFoot, w, h);
+            }
+        }
+
+        function detectKick(lFoot, rFoot, w, h) {
+            // ดึงพิกัดปัจจุบัน
+            const currentL = { x: lFoot.x * w, y: lFoot.y * h };
+            const currentR = { x: rFoot.x * w, y: rFoot.y * h };
+
+            // เพิ่มลงประวัติ
+            footHistoryLeft.push(currentL);
+            footHistoryRight.push(currentR);
+            if(footHistoryLeft.length > 3) footHistoryLeft.shift();
+            if(footHistoryRight.length > 3) footHistoryRight.shift();
+
+            // คำนวณความเร็ว (ใช้เฟรมแรกเทียบกับเฟรมปัจจุบันใน history)
+            if(footHistoryLeft.length === 3) {
+                checkFootCollision(footHistoryLeft[0], currentL, 'left');
+                checkFootCollision(footHistoryRight[0], currentR, 'right');
+            }
+        }
+
+        function checkFootCollision(prevFoot, currFoot, side) {
+            // คำนวณระยะห่างระหว่างเท้ากับลูกบอล
+            const distToBall = Math.hypot(currFoot.x - ball.x, currFoot.y - ball.y);
+            
+            // คำนวณความเร็ว และ ทิศทางการเคลื่อนที่ของเท้า
+            const velocityY = currFoot.y - prevFoot.y;
+            const velocityX = currFoot.x - prevFoot.x;
+            const speed = Math.hypot(velocityX, velocityY);
+
+            // เงื่อนไขลดความอ่อนไหว:
+            // 1. ระยะห่างเท้าต้องกระทบลูกบอล (รัศมีเท้า + รัศมีบอล)
+            // 2. ความเร็วของการตวัดเท้าต้องมากพอ (Speed > 60) เพื่อกันการค่อยๆ เดินมาแตะ
+            // 3. ทิศทางเท้าต้องเป็นการตวัดไปข้างหน้า/ยกขึ้น (velocityY ติดลบเยอะพอสมควร)
+            if (distToBall < ball.radius + FOOT_HITBOX_RADIUS && speed > 60 && velocityY < -20) {
+                // เตะสำเร็จ!
+                playSound('kick');
+                
+                // คำนวณเป้าหมายปลายทางที่บอลจะลอยไป 
+                // ยิ่งตวัดซ้ายแรง บอลยิ่งไปซ้าย 
+                let kickAngleX = velocityX * 8; 
+                
+                ball.state = 'flying';
+                ball.targetX = ball.startX + kickAngleX;
+                // บีบไม่ให้เตะออกนอกกรอบจอเกินไป
+                ball.targetX = Math.max(goalRect.x - 100, Math.min(goalRect.x + goalRect.w + 100, ball.targetX));
+                
+                // ความสูงของการเตะ (ขึ้นอยู่กับความแรงที่เตะเสยขึ้น)
+                ball.targetY = goalRect.y + (Math.random() * goalRect.h * 0.5); // สุ่มความสูงในกรอบประตู
+
+                ball.progress = 0;
+                ui.actionText.style.opacity = 0; // ซ่อนข้อความ "เตะเลย"
+            }
+        }
+
+        function setupRound() {
+            ball.state = 'idle';
+            ball.x = ball.startX;
+            ball.y = ball.startY;
+            ball.radius = ball.baseRadius;
+            
+            // สุ่มลมพัด (-100 ถึง 100)
+            windForce = (Math.random() - 0.5) * 200;
+            if (Math.abs(windForce) < 30) windForce = 0; // ลมนิ่ง
+            
+            if (windForce > 0) {
+                ui.windDir.innerText = windForce > 100 ? "พายุพัดขวา 💨➡️" : "ลมเบาๆ ➡️";
+                ui.windDir.className = "text-xl font-bold text-red-600";
+            } else if (windForce < 0) {
+                ui.windDir.innerText = windForce < -100 ? "พายุพัดซ้าย ⬅️💨" : "ลมเบาๆ ⬅️";
+                ui.windDir.className = "text-xl font-bold text-blue-600";
+            } else {
+                ui.windDir.innerText = "ลมนิ่ง ➖";
+                ui.windDir.className = "text-xl font-bold text-gray-500";
+            }
+
+            // สร้างเป้าหมาย (Targets) 1-2 อัน
+            targets = [];
+            targets.push({
+                x: goalRect.x + 50 + (Math.random() * (goalRect.w / 2 - 100)),
+                y: goalRect.y + 50 + (Math.random() * 100),
+                r: 40, type: 'normal', hit: false
+            });
+            // โอกาสมีเป้าทองคำ (คะแนนเยอะ)
+            if (Math.random() > 0.6) {
+                targets.push({
+                    x: goalRect.x + (goalRect.w / 2) + 50 + (Math.random() * (goalRect.w / 2 - 100)),
+                    y: goalRect.y + 50 + (Math.random() * 80),
+                    r: 30, type: 'gold', hit: false
+                });
+            }
+
+            showMessage("เตะเลย!!", "text-yellow-400");
+        }
+
+        function updateGame() {
+            const now = performance.now();
+            const dt = lastTime === 0 ? 0 : now - lastTime;
+            lastTime = now;
+
+            // อัปเดตผู้รักษาประตู
+            if (ball.state !== 'result') {
+                goalie.x += goalie.speed * goalie.direction;
+                if (goalie.x < goalRect.x + 50 || goalie.x > goalRect.x + goalRect.w - 50) {
+                    goalie.direction *= -1; // เด้งชนเสา
+                }
+            }
+
+            // อัปเดตลูกบอล
+            if (ball.state === 'flying') {
+                // บอลลอยใช้เวลาประมาณ 1 วินาทีถึงเป้าหมาย
+                ball.progress += (dt / 1000); 
+
+                // จำลองความโค้ง (ไซ้โป้ง/ก้อย) จากแรงลม + พาราโบลา
+                const windCurve = Math.sin(ball.progress * Math.PI) * windForce;
+                const heightCurve = Math.sin(ball.progress * Math.PI) * -150; // บอลลอยโด่งขึ้นแล้วตกลงมา
+
+                ball.x = ball.startX + ((ball.targetX - ball.startX) * ball.progress) + windCurve;
+                ball.y = ball.startY + ((ball.targetY - ball.startY) * ball.progress) + heightCurve;
+                
+                // บอลเล็กลงเมื่อลอยไกลออกไป (แกน Z)
+                ball.radius = ball.baseRadius - (ball.baseRadius * 0.7 * ball.progress);
+                ball.rotation -= 0.3;
+
+                // วาดเงาบอลที่พื้น
+                canvasCtx.fillStyle = 'rgba(0,0,0,0.3)';
+                canvasCtx.beginPath();
+                canvasCtx.ellipse(ball.x, ball.startY - (ball.startY - goalRect.y)*ball.progress, ball.radius, ball.radius/2, 0, 0, Math.PI*2);
+                canvasCtx.fill();
+
+                if (ball.progress >= 1.0) {
+                    checkGoalResult();
+                }
+            }
+
+            // วาดลูกบอล
+            canvasCtx.save();
+            // ทำเอฟเฟกต์ลอยขึ้นลงเบาๆ ตอนรอเตะ ให้สังเกตง่ายขึ้น
+            let displayY = ball.y;
+            if (ball.state === 'idle') {
+                displayY += Math.sin(now / 150) * 10; 
+            }
+
+            canvasCtx.translate(ball.x, displayY);
+            canvasCtx.scale(-1, 1);
+            canvasCtx.rotate(ball.rotation);
+
+            // วาดวงกลมสีขาวรองพื้นด้านหลังลูกบอลให้มองเห็นชัดเจน 100%
+            canvasCtx.beginPath();
+            canvasCtx.arc(0, 0, ball.radius * 0.85, 0, Math.PI * 2);
+            canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.9)'; // สีขาวทึบ
+            canvasCtx.shadowColor = 'rgba(255, 255, 255, 0.8)'; // แสงเรืองรองสีขาว
+            canvasCtx.shadowBlur = 20;
+            canvasCtx.fill();
+            canvasCtx.shadowBlur = 0; // รีเซ็ตเงา
+
+            // วาดตัวลูกบอล
+            canvasCtx.font = `${ball.radius * 2}px Arial`;
+            canvasCtx.textAlign = "center";
+            canvasCtx.textBaseline = "middle";
+            canvasCtx.fillText("⚽", 0, 0);
+            canvasCtx.restore();
+        }
+
+        function checkGoalResult() {
+            ball.state = 'result';
+            
+            // เช็คว่าบอลเข้ากรอบประตูไหม
+            const inGoalX = ball.x > goalRect.x && ball.x < goalRect.x + goalRect.w;
+            const inGoalY = ball.y > goalRect.y && ball.y < canvasElement.height;
+
+            // เช็คว่าโดนผู้รักษาประตูเซฟไหม (รัศมีการเซฟประมาณ 80px)
+            const hitGoalie = Math.hypot(ball.x - goalie.x, ball.y - (goalRect.y + 100)) < 100;
+
+            if (hitGoalie) {
+                // โดนเซฟ
+                playSound('save');
+                showMessage("ติดเซฟ!!", "text-red-500");
+                lives--;
+                streak = 0;
+            } else if (inGoalX && inGoalY) {
+                // เข้าประตู!
+                playSound('goal');
+                let pointsEarned = 1;
+                
+                // เช็คว่าชนเป้าพิเศษไหม
+                targets.forEach(t => {
+                    if (Math.hypot(ball.x - t.x, ball.y - t.y) < t.r + ball.radius) {
+                        t.hit = true;
+                        pointsEarned = t.type === 'gold' ? 3 : 2;
+                    }
+                });
+
+                if(pointsEarned > 1) {
+                    showMessage("โคตรคม!! +" + pointsEarned, "text-yellow-300");
+                } else {
+                    showMessage("โกลลลล!!", "text-green-400");
+                }
+
+                score += pointsEarned;
+                streak++;
+                
+                // เพิ่มความยาก (โกลขยับเร็วขึ้น)
+                goalie.speed = Math.min(15, 3 + (score * 0.5));
+
+            } else {
+                // ยิงนก (ออกนอกกรอบ)
+                playSound('save');
+                showMessage("ออกหลัง!!", "text-gray-400");
+                lives--;
+                streak = 0;
+            }
+
+            updateUI();
+
+            // รอ 2 วินาทีแล้วเริ่มรอบใหม่
+            setTimeout(() => {
+                if (lives > 0) {
+                    setupRound();
+                } else {
+                    gameOver();
+                }
+            }, 2000);
+        }
+
+        function showMessage(text, colorClass) {
+            ui.actionText.innerText = text;
+            ui.actionText.className = `absolute top-1/3 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-8xl font-extrabold drop-shadow-[0_5px_5px_rgba(0,0,0,1)] opacity-100 transition-opacity duration-300 text-center w-full z-20 ${colorClass}`;
+            
+            if(text !== "เตะเลย!!") {
+                setTimeout(() => { ui.actionText.style.opacity = '0'; }, 1500);
+            }
+        }
+
+        function updateUI() {
+            ui.score.innerText = score;
+            
+            let balls = "";
+            for(let i=0; i<lives; i++) balls += "⚽ ";
+            ui.lives.innerText = balls || "❌";
+
+            if (streak >= 3) {
+                document.getElementById('streakDisplay').classList.remove('hidden');
+                document.getElementById('streakCount').innerText = streak;
+                document.getElementById('streakDisplay').classList.add('animate-bounce');
+            } else {
+                document.getElementById('streakDisplay').classList.add('hidden');
+            }
+        }
+
+        function startGame() {
+            // จำเป็นต้อง resume AudioContext เมื่อผู้ใช้คลิกปุ่ม
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            score = 0;
+            lives = 5;
+            streak = 0;
+            goalie.speed = 3;
+            updateUI();
+            
+            gameState = 'playing';
+            ui.start.classList.add('hidden');
+            ui.gameOver.classList.add('hidden');
+            
+            setupRound();
+        }
+
+        function gameOver() {
+            gameState = 'gameover';
+            ui.finalScore.innerText = score;
+            ui.gameOver.classList.remove('hidden');
+        }
+
+        document.getElementById('startBtn').addEventListener('click', startGame);
+        document.getElementById('restartBtn').addEventListener('click', startGame);
+
+    </script>
+</body>
+</html>
